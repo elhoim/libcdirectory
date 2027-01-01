@@ -24,6 +24,7 @@
 #include <memory.h>
 #include <narrow_string.h>
 #include <types.h>
+#include <wide_string.h>
 
 #if defined( HAVE_STDLIB_H ) || defined( WINAPI )
 #include <stdlib.h>
@@ -115,6 +116,9 @@ int closedir(
 static struct dirent *(*cdirectory_test_real_readdir)(DIR *) = NULL;
 static struct dirent *cdirectory_test_readdir_custom_entry   = NULL;
 int cdirectory_test_readdir_attempts_before_fail             = -1;
+static struct dirent *cdirectory_test_readdir_entries        = NULL;
+static int cdirectory_test_readdir_number_of_entries         = 0;
+static int cdirectory_test_readdir_entry_index               = 0;
 
 /* Custom readdir for testing error cases
  * Returns a pointer to a directory entry or NULL
@@ -136,6 +140,14 @@ struct dirent *readdir(
 
 			return( NULL );
 		}
+	}
+	if( cdirectory_test_readdir_entries != NULL )
+	{
+		if( cdirectory_test_readdir_entry_index < cdirectory_test_readdir_number_of_entries )
+		{
+			return( &( cdirectory_test_readdir_entries[ cdirectory_test_readdir_entry_index++ ] ) );
+		}
+		return( NULL );
 	}
 	if( cdirectory_test_readdir_attempts_before_fail == 0 )
 	{
@@ -1092,6 +1104,19 @@ int cdirectory_test_directory_read_entry(
 	struct dirent custom_entry;
 #endif
 
+#if defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE )
+	union
+	{
+		struct dirent entry;
+		uint8_t data[ sizeof( struct dirent ) + 256 ];
+	} long_name_entry;
+
+	char *entry_name                                 = NULL;
+	size_t maximum_name_size                         = 0;
+	size_t name_index                                = 0;
+	size_t name_offset                               = 0;
+#endif
+
 	libcdirectory_directory_t *directory             = NULL;
 	libcdirectory_directory_entry_t *directory_entry = NULL;
 	libcerror_error_t *error                         = NULL;
@@ -1296,6 +1321,93 @@ int cdirectory_test_directory_read_entry(
 		libcerror_error_free(
 		 &error );
 	}
+	/* Test libcdirectory_directory_read_entry with d_reclen one byte too small
+	 */
+	custom_entry.d_reclen = (unsigned short) ( ( (uint8_t *) custom_entry.d_name - (uint8_t *) &custom_entry ) + 1 );
+
+	cdirectory_test_readdir_custom_entry         = &custom_entry;
+	cdirectory_test_readdir_attempts_before_fail = 0;
+
+	result = libcdirectory_directory_read_entry(
+	          directory,
+	          directory_entry,
+	          &error );
+
+	if( cdirectory_test_readdir_attempts_before_fail != -1 )
+	{
+		cdirectory_test_readdir_attempts_before_fail = -1;
+		cdirectory_test_readdir_custom_entry         = NULL;
+	}
+	else
+	{
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 -1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+		 "error",
+		 error );
+
+		libcerror_error_free(
+		 &error );
+	}
+#if defined( _DIRENT_HAVE_D_TYPE )
+
+	/* Test libcdirectory_directory_read_entry with the smallest supported d_reclen
+	 */
+	custom_entry.d_reclen += 1;
+
+	cdirectory_test_readdir_custom_entry         = &custom_entry;
+	cdirectory_test_readdir_attempts_before_fail = 0;
+
+	result = libcdirectory_directory_read_entry(
+	          directory,
+	          directory_entry,
+	          &error );
+
+	if( cdirectory_test_readdir_attempts_before_fail != -1 )
+	{
+		cdirectory_test_readdir_attempts_before_fail = -1;
+		cdirectory_test_readdir_custom_entry         = NULL;
+	}
+	else
+	{
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+
+		result = libcdirectory_directory_entry_get_name(
+		          directory_entry,
+		          &entry_name,
+		          &error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+
+		result = narrow_string_compare(
+		          entry_name,
+		          "a",
+		          2 );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 0 );
+	}
+#endif /* defined( _DIRENT_HAVE_D_TYPE ) */
+
 	/* Test libcdirectory_directory_read_entry with d_reclen exceeding sizeof( struct dirent )
 	 */
 	custom_entry.d_reclen = (unsigned short) ( sizeof( struct dirent ) + 16 );
@@ -1326,6 +1438,117 @@ int cdirectory_test_directory_read_entry(
 	}
 #endif /* defined( HAVE_STRUCT_DIRENT_D_RECLEN ) */
 
+#if defined( _DIRENT_HAVE_D_TYPE )
+
+	/* Test libcdirectory_directory_read_entry with the largest supported name
+	 */
+	if( memory_set(
+	     &long_name_entry,
+	     0,
+	     sizeof( long_name_entry ) ) == NULL )
+	{
+		goto on_error;
+	}
+	maximum_name_size = sizeof( long_name_entry.entry.d_name );
+	name_offset       = (size_t) ( (uint8_t *) long_name_entry.entry.d_name - long_name_entry.data );
+
+	for( name_index = 0;
+	     name_index < ( maximum_name_size - 1 );
+	     name_index++ )
+	{
+		long_name_entry.data[ name_offset + name_index ] = (uint8_t) 'a';
+	}
+	cdirectory_test_readdir_custom_entry         = &( long_name_entry.entry );
+	cdirectory_test_readdir_attempts_before_fail = 0;
+
+	result = libcdirectory_directory_read_entry(
+	          directory,
+	          directory_entry,
+	          &error );
+
+	if( cdirectory_test_readdir_attempts_before_fail != -1 )
+	{
+		cdirectory_test_readdir_attempts_before_fail = -1;
+		cdirectory_test_readdir_custom_entry         = NULL;
+	}
+	else
+	{
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+
+		result = libcdirectory_directory_entry_get_name(
+		          directory_entry,
+		          &entry_name,
+		          &error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+		 "name_length",
+		 narrow_string_length(
+		  entry_name ),
+		 maximum_name_size - 1 );
+
+		/* Test libcdirectory_directory_read_entry with a name that is too large
+		 */
+		long_name_entry.data[ name_offset + maximum_name_size - 1 ] = (uint8_t) 'a';
+
+		cdirectory_test_readdir_custom_entry         = &( long_name_entry.entry );
+		cdirectory_test_readdir_attempts_before_fail = 0;
+
+		result = libcdirectory_directory_read_entry(
+		          directory,
+		          directory_entry,
+		          &error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 -1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+		 "error",
+		 error );
+
+		libcerror_error_free(
+		 &error );
+
+		/* The directory entry should not have been changed
+		 */
+		result = libcdirectory_directory_entry_get_name(
+		          directory_entry,
+		          &entry_name,
+		          &error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+		 "name_length",
+		 narrow_string_length(
+		  entry_name ),
+		 maximum_name_size - 1 );
+	}
+#endif /* defined( _DIRENT_HAVE_D_TYPE ) */
 #endif /* defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) */
 
 	/* Clean up
@@ -2729,6 +2952,760 @@ on_error:
 	return( 0 );
 }
 
+#if defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE )
+
+/* Sets the values of a directory entry returned by the custom readdir
+ */
+static void cdirectory_test_directory_set_entry(
+             struct dirent *entry,
+             const char *name,
+             unsigned char type )
+{
+	size_t name_index = 0;
+
+	for( name_index = 0;
+	     name[ name_index ] != 0;
+	     name_index++ )
+	{
+		entry->d_name[ name_index ] = name[ name_index ];
+	}
+	entry->d_name[ name_index ] = 0;
+	entry->d_type               = type;
+#if defined( HAVE_STRUCT_DIRENT_D_RECLEN )
+	entry->d_reclen             = (unsigned short) sizeof( struct dirent );
+#endif
+}
+
+#endif /* defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE ) */
+
+/* Tests the libcdirectory_directory_has_entry function
+ * with invalid arguments, the supported entry types and non-matching entries
+ * Returns 1 if successful or 0 if not
+ */
+int cdirectory_test_directory_has_entry_values(
+     void )
+{
+	uint8_t entry_types[ 7 ] = {
+		LIBCDIRECTORY_ENTRY_TYPE_DEVICE,
+		LIBCDIRECTORY_ENTRY_TYPE_DIRECTORY,
+		LIBCDIRECTORY_ENTRY_TYPE_FILE,
+		LIBCDIRECTORY_ENTRY_TYPE_LINK,
+		LIBCDIRECTORY_ENTRY_TYPE_PIPE,
+		LIBCDIRECTORY_ENTRY_TYPE_SOCKET,
+		LIBCDIRECTORY_ENTRY_TYPE_UNDEFINED };
+
+	libcdirectory_directory_t *directory             = NULL;
+	libcdirectory_directory_entry_t *directory_entry = NULL;
+	libcerror_error_t *error                         = NULL;
+	int result                                       = 0;
+	int type_index                                   = 0;
+
+	/* Initialize test
+	 */
+	result = libcdirectory_directory_initialize(
+	          &directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_initialize(
+	          &directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test invalid arguments on an open directory
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_has_entry(
+	          directory,
+	          directory_entry,
+	          "TestFile",
+	          (size_t) SSIZE_MAX + 1,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          0,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 -1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "error",
+	 error );
+
+	libcerror_error_free(
+	 &error );
+
+	result = libcdirectory_directory_has_entry(
+	          directory,
+	          directory_entry,
+	          "TestFile",
+	          8,
+	          0xee,
+	          0,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 -1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "error",
+	 error );
+
+	libcerror_error_free(
+	 &error );
+
+	result = libcdirectory_directory_has_entry(
+	          directory,
+	          directory_entry,
+	          "TestFile",
+	          8,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          0x02,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 -1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "error",
+	 error );
+
+	libcerror_error_free(
+	 &error );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test every supported entry type with a name that does not exist
+	 */
+	for( type_index = 0;
+	     type_index < 7;
+	     type_index++ )
+	{
+		result = libcdirectory_directory_open(
+		          directory,
+		          ".",
+		          &error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+
+		result = libcdirectory_directory_has_entry(
+		          directory,
+		          directory_entry,
+		          "TestNoSuchEntry",
+		          15,
+		          entry_types[ type_index ],
+		          0,
+		          &error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 0 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+
+		result = libcdirectory_directory_close(
+		          directory,
+		          &error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 0 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+	}
+	/* Test an entry with the same name but another type
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_has_entry(
+	          directory,
+	          directory_entry,
+	          "TestFile",
+	          8,
+	          LIBCDIRECTORY_ENTRY_TYPE_DIRECTORY,
+	          0,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test a name that is a prefix of the name of an entry
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_has_entry(
+	          directory,
+	          directory_entry,
+	          "TestFil",
+	          7,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          0,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Clean up
+	 */
+	result = libcdirectory_directory_entry_free(
+	          &directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_free(
+	          &directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	return( 1 );
+
+on_error:
+	if( error != NULL )
+	{
+		libcerror_error_free(
+		 &error );
+	}
+	if( directory_entry != NULL )
+	{
+		libcdirectory_directory_entry_free(
+		 &directory_entry,
+		 NULL );
+	}
+	if( directory != NULL )
+	{
+		libcdirectory_directory_free(
+		 &directory,
+		 NULL );
+	}
+	return( 0 );
+}
+
+#if defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE )
+
+/* Tests the libcdirectory_directory_has_entry function
+ * with multiple entries that match the name
+ * Returns 1 if successful or 0 if not
+ */
+int cdirectory_test_directory_has_entry_matches(
+     void )
+{
+	struct dirent entries[ 4 ];
+
+	libcdirectory_directory_t *directory             = NULL;
+	libcdirectory_directory_entry_t *directory_entry = NULL;
+	libcerror_error_t *error                         = NULL;
+	char *entry_name                                 = NULL;
+	int result                                       = 0;
+
+	/* Initialize test
+	 */
+	result = libcdirectory_directory_initialize(
+	          &directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_initialize(
+	          &directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test that the first caseless match of the requested type is returned
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 0 ] ),
+	 "name",
+	 DT_DIR );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 1 ] ),
+	 "nameX",
+	 DT_REG );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 2 ] ),
+	 "Name",
+	 DT_REG );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 3 ] ),
+	 "NAME",
+	 DT_REG );
+
+	cdirectory_test_readdir_entries           = entries;
+	cdirectory_test_readdir_number_of_entries = 4;
+	cdirectory_test_readdir_entry_index       = 0;
+
+	result = libcdirectory_directory_has_entry(
+	          directory,
+	          directory_entry,
+	          "name",
+	          4,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          LIBCDIRECTORY_COMPARE_FLAG_NO_CASE,
+	          &error );
+
+	cdirectory_test_readdir_entries = NULL;
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_get_name(
+	          directory_entry,
+	          &entry_name,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = narrow_string_compare(
+	          entry_name,
+	          "Name",
+	          5 );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test that an exact match is preferred and ends the search
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 0 ] ),
+	 "NAME",
+	 DT_REG );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 1 ] ),
+	 "name",
+	 DT_REG );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 2 ] ),
+	 "Name",
+	 DT_REG );
+
+	cdirectory_test_readdir_entries           = entries;
+	cdirectory_test_readdir_number_of_entries = 3;
+	cdirectory_test_readdir_entry_index       = 0;
+
+	result = libcdirectory_directory_has_entry(
+	          directory,
+	          directory_entry,
+	          "name",
+	          4,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          LIBCDIRECTORY_COMPARE_FLAG_NO_CASE,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_get_name(
+	          directory_entry,
+	          &entry_name,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = narrow_string_compare(
+	          entry_name,
+	          "name",
+	          5 );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	result = libcdirectory_directory_read_entry(
+	          directory,
+	          directory_entry,
+	          &error );
+
+	cdirectory_test_readdir_entries = NULL;
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_get_name(
+	          directory_entry,
+	          &entry_name,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = narrow_string_compare(
+	          entry_name,
+	          "Name",
+	          5 );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test that a caseless match is ignored without the no case compare flag
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 0 ] ),
+	 "NAME",
+	 DT_REG );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 1 ] ),
+	 "Name",
+	 DT_REG );
+
+	cdirectory_test_readdir_entries           = entries;
+	cdirectory_test_readdir_number_of_entries = 2;
+	cdirectory_test_readdir_entry_index       = 0;
+
+	result = libcdirectory_directory_has_entry(
+	          directory,
+	          directory_entry,
+	          "name",
+	          4,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          0,
+	          &error );
+
+	cdirectory_test_readdir_entries = NULL;
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Clean up
+	 */
+	result = libcdirectory_directory_entry_free(
+	          &directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_free(
+	          &directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	return( 1 );
+
+on_error:
+	cdirectory_test_readdir_entries = NULL;
+
+	if( error != NULL )
+	{
+		libcerror_error_free(
+		 &error );
+	}
+	if( directory_entry != NULL )
+	{
+		libcdirectory_directory_entry_free(
+		 &directory_entry,
+		 NULL );
+	}
+	if( directory != NULL )
+	{
+		libcdirectory_directory_free(
+		 &directory,
+		 NULL );
+	}
+	return( 0 );
+}
+
+#endif /* defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE ) */
+
 #if defined( HAVE_WIDE_CHARACTER_TYPE )
 
 /* Tests the libcdirectory_directory_has_entry_wide function
@@ -3447,6 +4424,734 @@ on_error:
 	return( 0 );
 }
 
+/* Tests the libcdirectory_directory_has_entry_wide function
+ * with invalid arguments, the supported entry types and non-matching entries
+ * Returns 1 if successful or 0 if not
+ */
+int cdirectory_test_directory_has_entry_wide_values(
+     void )
+{
+	uint8_t entry_types[ 7 ] = {
+		LIBCDIRECTORY_ENTRY_TYPE_DEVICE,
+		LIBCDIRECTORY_ENTRY_TYPE_DIRECTORY,
+		LIBCDIRECTORY_ENTRY_TYPE_FILE,
+		LIBCDIRECTORY_ENTRY_TYPE_LINK,
+		LIBCDIRECTORY_ENTRY_TYPE_PIPE,
+		LIBCDIRECTORY_ENTRY_TYPE_SOCKET,
+		LIBCDIRECTORY_ENTRY_TYPE_UNDEFINED };
+
+	libcdirectory_directory_t *directory             = NULL;
+	libcdirectory_directory_entry_t *directory_entry = NULL;
+	libcerror_error_t *error                         = NULL;
+	int result                                       = 0;
+	int type_index                                   = 0;
+
+	/* Initialize test
+	 */
+	result = libcdirectory_directory_initialize(
+	          &directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_initialize(
+	          &directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test invalid arguments on an open directory
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_has_entry_wide(
+	          directory,
+	          directory_entry,
+	          L"TestFile",
+	          (size_t) SSIZE_MAX + 1,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          0,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 -1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "error",
+	 error );
+
+	libcerror_error_free(
+	 &error );
+
+	result = libcdirectory_directory_has_entry_wide(
+	          directory,
+	          directory_entry,
+	          L"TestFile",
+	          8,
+	          0xee,
+	          0,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 -1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "error",
+	 error );
+
+	libcerror_error_free(
+	 &error );
+
+	result = libcdirectory_directory_has_entry_wide(
+	          directory,
+	          directory_entry,
+	          L"TestFile",
+	          8,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          0x02,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 -1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "error",
+	 error );
+
+	libcerror_error_free(
+	 &error );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test every supported entry type with a name that does not exist
+	 */
+	for( type_index = 0;
+	     type_index < 7;
+	     type_index++ )
+	{
+		result = libcdirectory_directory_open(
+		          directory,
+		          ".",
+		          &error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+
+		result = libcdirectory_directory_has_entry_wide(
+		          directory,
+		          directory_entry,
+		          L"TestNoSuchEntry",
+		          15,
+		          entry_types[ type_index ],
+		          0,
+		          &error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 0 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+
+		result = libcdirectory_directory_close(
+		          directory,
+		          &error );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 0 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "error",
+		 error );
+	}
+	/* Test an entry with the same name but another type
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_has_entry_wide(
+	          directory,
+	          directory_entry,
+	          L"TestFile",
+	          8,
+	          LIBCDIRECTORY_ENTRY_TYPE_DIRECTORY,
+	          0,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test a name that is a prefix of the name of an entry
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_has_entry_wide(
+	          directory,
+	          directory_entry,
+	          L"TestFil",
+	          7,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          0,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Clean up
+	 */
+	result = libcdirectory_directory_entry_free(
+	          &directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_free(
+	          &directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	return( 1 );
+
+on_error:
+	if( error != NULL )
+	{
+		libcerror_error_free(
+		 &error );
+	}
+	if( directory_entry != NULL )
+	{
+		libcdirectory_directory_entry_free(
+		 &directory_entry,
+		 NULL );
+	}
+	if( directory != NULL )
+	{
+		libcdirectory_directory_free(
+		 &directory,
+		 NULL );
+	}
+	return( 0 );
+}
+
+#if defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE )
+
+/* Tests the libcdirectory_directory_has_entry_wide function
+ * with multiple entries that match the name
+ * Returns 1 if successful or 0 if not
+ */
+int cdirectory_test_directory_has_entry_wide_matches(
+     void )
+{
+	struct dirent entries[ 4 ];
+
+	libcdirectory_directory_t *directory             = NULL;
+	libcdirectory_directory_entry_t *directory_entry = NULL;
+	libcerror_error_t *error                         = NULL;
+	wchar_t *entry_name                              = NULL;
+	int result                                       = 0;
+
+	/* Initialize test
+	 */
+	result = libcdirectory_directory_initialize(
+	          &directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_initialize(
+	          &directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test that the first caseless match of the requested type is returned
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 0 ] ),
+	 "name",
+	 DT_DIR );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 1 ] ),
+	 "nameX",
+	 DT_REG );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 2 ] ),
+	 "Name",
+	 DT_REG );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 3 ] ),
+	 "NAME",
+	 DT_REG );
+
+	cdirectory_test_readdir_entries           = entries;
+	cdirectory_test_readdir_number_of_entries = 4;
+	cdirectory_test_readdir_entry_index       = 0;
+
+	result = libcdirectory_directory_has_entry_wide(
+	          directory,
+	          directory_entry,
+	          L"name",
+	          4,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          LIBCDIRECTORY_COMPARE_FLAG_NO_CASE,
+	          &error );
+
+	cdirectory_test_readdir_entries = NULL;
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_get_name_wide(
+	          directory_entry,
+	          &entry_name,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = wide_string_compare(
+	          entry_name,
+	          L"Name",
+	          5 );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test that an exact match is preferred and ends the search
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 0 ] ),
+	 "NAME",
+	 DT_REG );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 1 ] ),
+	 "name",
+	 DT_REG );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 2 ] ),
+	 "Name",
+	 DT_REG );
+
+	cdirectory_test_readdir_entries           = entries;
+	cdirectory_test_readdir_number_of_entries = 3;
+	cdirectory_test_readdir_entry_index       = 0;
+
+	result = libcdirectory_directory_has_entry_wide(
+	          directory,
+	          directory_entry,
+	          L"name",
+	          4,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          LIBCDIRECTORY_COMPARE_FLAG_NO_CASE,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_get_name_wide(
+	          directory_entry,
+	          &entry_name,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = wide_string_compare(
+	          entry_name,
+	          L"name",
+	          5 );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	result = libcdirectory_directory_read_entry(
+	          directory,
+	          directory_entry,
+	          &error );
+
+	cdirectory_test_readdir_entries = NULL;
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_get_name_wide(
+	          directory_entry,
+	          &entry_name,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = wide_string_compare(
+	          entry_name,
+	          L"Name",
+	          5 );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test that a caseless match is ignored without the no case compare flag
+	 */
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 0 ] ),
+	 "NAME",
+	 DT_REG );
+
+	cdirectory_test_directory_set_entry(
+	 &( entries[ 1 ] ),
+	 "Name",
+	 DT_REG );
+
+	cdirectory_test_readdir_entries           = entries;
+	cdirectory_test_readdir_number_of_entries = 2;
+	cdirectory_test_readdir_entry_index       = 0;
+
+	result = libcdirectory_directory_has_entry_wide(
+	          directory,
+	          directory_entry,
+	          L"name",
+	          4,
+	          LIBCDIRECTORY_ENTRY_TYPE_FILE,
+	          0,
+	          &error );
+
+	cdirectory_test_readdir_entries = NULL;
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_close(
+	          directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Clean up
+	 */
+	result = libcdirectory_directory_entry_free(
+	          &directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_free(
+	          &directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	return( 1 );
+
+on_error:
+	cdirectory_test_readdir_entries = NULL;
+
+	if( error != NULL )
+	{
+		libcerror_error_free(
+		 &error );
+	}
+	if( directory_entry != NULL )
+	{
+		libcdirectory_directory_entry_free(
+		 &directory_entry,
+		 NULL );
+	}
+	if( directory != NULL )
+	{
+		libcdirectory_directory_free(
+		 &directory,
+		 NULL );
+	}
+	return( 0 );
+}
+
+#endif /* defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE ) */
+
 #endif /* defined( HAVE_WIDE_CHARACTER_TYPE ) */
 
 /* The main program
@@ -3525,11 +5230,35 @@ int main(
 	 "libcdirectory_directory_has_entry",
 	 cdirectory_test_directory_has_entry );
 
+	CDIRECTORY_TEST_RUN(
+	 "libcdirectory_directory_has_entry_values",
+	 cdirectory_test_directory_has_entry_values );
+
+#if defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE )
+
+	CDIRECTORY_TEST_RUN(
+	 "libcdirectory_directory_has_entry_matches",
+	 cdirectory_test_directory_has_entry_matches );
+
+#endif /* defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE ) */
+
 #if defined( HAVE_WIDE_CHARACTER_TYPE )
 
 	CDIRECTORY_TEST_RUN(
 	 "libcdirectory_directory_has_entry_wide",
 	 cdirectory_test_directory_has_entry_wide );
+
+	CDIRECTORY_TEST_RUN(
+	 "libcdirectory_directory_has_entry_wide_values",
+	 cdirectory_test_directory_has_entry_wide_values );
+
+#if defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE )
+
+	CDIRECTORY_TEST_RUN(
+	 "libcdirectory_directory_has_entry_wide_matches",
+	 cdirectory_test_directory_has_entry_wide_matches );
+
+#endif /* defined( HAVE_CDIRECTORY_TEST_FUNCTION_HOOK ) && defined( HAVE_READDIR ) && ( !defined( HAVE_READDIR_R ) || defined( HAVE_DEPRECATED_READDIR_R ) ) && defined( _DIRENT_HAVE_D_TYPE ) */
 
 #endif /* defined( HAVE_WIDE_CHARACTER_TYPE ) */
 

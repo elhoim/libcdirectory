@@ -21,6 +21,7 @@
 
 #include <common.h>
 #include <file_stream.h>
+#include <memory.h>
 #include <narrow_string.h>
 #include <types.h>
 #include <wide_string.h>
@@ -28,6 +29,26 @@
 #if defined( HAVE_STDLIB_H ) || defined( WINAPI )
 #include <stdlib.h>
 #endif
+
+/* The wmemcpy hook is not used with optimization since wmemcpy can be fortified
+ */
+#if defined( HAVE_GNU_DL_DLSYM ) && defined( HAVE_WMEMCPY ) && defined( __GNUC__ ) && !defined( __clang__ ) && !defined( __CYGWIN__ ) && !defined( __OPTIMIZE__ ) && !defined( __SANITIZE_ADDRESS__ ) && !defined( LIBCDIRECTORY_DLL_IMPORT ) && !defined( WINAPI ) && !defined( _WIN32 )
+#define HAVE_CDIRECTORY_TEST_WMEMCPY_HOOK	1
+#endif
+
+#if defined( HAVE_CDIRECTORY_TEST_WMEMCPY_HOOK )
+#if !defined( __USE_GNU )
+#define __USE_GNU
+#define CDIRECTORY_TEST_DEFINITION_GNU
+#endif
+
+#include <dlfcn.h>
+
+#if defined( CDIRECTORY_TEST_DEFINITION_GNU )
+#undef __USE_GNU
+#undef CDIRECTORY_TEST_DEFINITION_GNU
+#endif
+#endif /* defined( HAVE_CDIRECTORY_TEST_WMEMCPY_HOOK ) */
 
 #include "cdirectory_test_libcdirectory.h"
 #include "cdirectory_test_libcerror.h"
@@ -40,6 +61,48 @@
 #include "../libcdirectory/libcdirectory_directory_entry.h"
 
 #endif /* defined( __GNUC__ ) && !defined( LIBCDIRECTORY_DLL_IMPORT ) */
+
+#if defined( HAVE_CDIRECTORY_TEST_WMEMCPY_HOOK )
+
+static wchar_t *(*cdirectory_test_real_wmemcpy)(wchar_t *, const wchar_t *, size_t) = NULL;
+int cdirectory_test_wmemcpy_attempts_before_fail                                    = -1;
+
+/* Custom wmemcpy for testing error cases
+ * Returns a pointer to the destination or NULL
+ */
+wchar_t *wmemcpy(
+          wchar_t *destination,
+          const wchar_t *source,
+          size_t size )
+{
+	if( cdirectory_test_real_wmemcpy == NULL )
+	{
+		cdirectory_test_real_wmemcpy = dlsym(
+		                                RTLD_NEXT,
+		                                "wmemcpy" );
+
+		if( cdirectory_test_real_wmemcpy == NULL )
+		{
+			return( NULL );
+		}
+	}
+	if( cdirectory_test_wmemcpy_attempts_before_fail == 0 )
+	{
+		cdirectory_test_wmemcpy_attempts_before_fail = -1;
+
+		return( NULL );
+	}
+	else if( cdirectory_test_wmemcpy_attempts_before_fail > 0 )
+	{
+		cdirectory_test_wmemcpy_attempts_before_fail--;
+	}
+	return( cdirectory_test_real_wmemcpy(
+	         destination,
+	         source,
+	         size ) );
+}
+
+#endif /* defined( HAVE_CDIRECTORY_TEST_WMEMCPY_HOOK ) */
 
 /* Tests the libcdirectory_directory_entry_initialize function
  * Returns 1 if successful or 0 if not
@@ -315,6 +378,13 @@ int cdirectory_test_directory_entry_copy(
 #endif
 #endif /* defined( HAVE_CDIRECTORY_TEST_MEMORY ) */
 
+#if !defined( WINAPI ) && defined( HAVE_DIRENT_H )
+	libcdirectory_directory_entry_t *long_name_directory_entry         = NULL;
+	libcdirectory_internal_directory_entry_t *internal_directory_entry = NULL;
+	size_t maximum_name_size                                           = 0;
+	size_t name_index                                                  = 0;
+#endif
+
 	/* Initialize test
 	 */
 	result = libcdirectory_directory_initialize(
@@ -531,6 +601,15 @@ int cdirectory_test_directory_entry_copy(
 	 "error",
 	 error );
 
+#if !defined( HAVE_WIDE_SYSTEM_CHARACTER )
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+	 "destination_internal_directory_entry->name_size",
+	 ( (libcdirectory_internal_directory_entry_t *) destination_directory_entry )->name_size,
+	 (size_t) 9 );
+
+#endif /* !defined( HAVE_WIDE_SYSTEM_CHARACTER ) */
+
 	/* Test copying again when destination already has a wide_name
 	 */
 	result = libcdirectory_directory_entry_copy(
@@ -636,6 +715,110 @@ int cdirectory_test_directory_entry_copy(
 	 error );
 
 #endif /* defined( HAVE_CDIRECTORY_TEST_MEMORY ) */
+
+#if !defined( WINAPI ) && defined( HAVE_DIRENT_H )
+
+	/* Test copying an entry with the largest supported name
+	 */
+	result = libcdirectory_directory_entry_initialize(
+	          &long_name_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	internal_directory_entry = (libcdirectory_internal_directory_entry_t *) long_name_directory_entry;
+	maximum_name_size        = sizeof( internal_directory_entry->entry.d_name );
+
+	for( name_index = 0;
+	     name_index < ( maximum_name_size - 1 );
+	     name_index++ )
+	{
+		internal_directory_entry->entry.d_name[ name_index ] = 'a';
+	}
+	internal_directory_entry->entry.d_name[ name_index ] = 0;
+
+	result = libcdirectory_directory_entry_copy(
+	          destination_directory_entry,
+	          long_name_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_get_name(
+	          destination_directory_entry,
+	          &entry_name,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+	 "name_length",
+	 narrow_string_length(
+	  entry_name ),
+	 maximum_name_size - 1 );
+
+#if defined( HAVE_WIDE_CHARACTER_TYPE ) && !defined( HAVE_WIDE_SYSTEM_CHARACTER )
+
+	/* The source entry has no wide name, hence the name size is cleared
+	 */
+	CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+	 "destination_internal_directory_entry->name_size",
+	 ( (libcdirectory_internal_directory_entry_t *) destination_directory_entry )->name_size,
+	 (size_t) 0 );
+
+#endif /* defined( HAVE_WIDE_CHARACTER_TYPE ) && !defined( HAVE_WIDE_SYSTEM_CHARACTER ) */
+
+	result = libcdirectory_directory_entry_free(
+	          &long_name_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Restore destination entry so subsequent assertions succeed
+	 */
+	result = libcdirectory_directory_entry_copy(
+	          destination_directory_entry,
+	          directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+#endif /* !defined( WINAPI ) && defined( HAVE_DIRENT_H ) */
 
 	/* Clean up
 	 */
@@ -773,6 +956,14 @@ on_error:
 		libcerror_error_free(
 		 &error );
 	}
+#if !defined( WINAPI ) && defined( HAVE_DIRENT_H )
+	if( long_name_directory_entry != NULL )
+	{
+		libcdirectory_directory_entry_free(
+		 &long_name_directory_entry,
+		 NULL );
+	}
+#endif
 	if( destination_directory_entry != NULL )
 	{
 		libcdirectory_directory_entry_free(
@@ -795,6 +986,578 @@ on_error:
 }
 
 #endif /* defined( __GNUC__ ) && !defined( LIBCDIRECTORY_DLL_IMPORT ) */
+
+#if defined( __GNUC__ ) && !defined( LIBCDIRECTORY_DLL_IMPORT ) && !defined( WINAPI ) && defined( HAVE_DIRENT_H ) && !defined( HAVE_WIDE_SYSTEM_CHARACTER )
+
+/* Sets a wide name in a directory entry, which is not possible with the
+ * public functions when the library is built without wide character support
+ * Returns 1 if successful or 0 if not
+ */
+static int cdirectory_test_directory_entry_set_wide_name(
+            libcdirectory_internal_directory_entry_t *internal_directory_entry )
+{
+	const wchar_t *name = L"name";
+	size_t name_index   = 0;
+
+	internal_directory_entry->wide_name = wide_string_allocate(
+	                                       5 );
+
+	if( internal_directory_entry->wide_name == NULL )
+	{
+		return( 0 );
+	}
+	for( name_index = 0;
+	     name_index < 5;
+	     name_index++ )
+	{
+		internal_directory_entry->wide_name[ name_index ] = name[ name_index ];
+	}
+	internal_directory_entry->name_size = 5;
+
+	return( 1 );
+}
+
+/* Tests the libcdirectory_directory_entry_copy function with a wide name
+ * Returns 1 if successful or 0 if not
+ */
+int cdirectory_test_directory_entry_copy_wide_name(
+     void )
+{
+	libcdirectory_directory_entry_t *destination_directory_entry                   = NULL;
+	libcdirectory_directory_entry_t *source_directory_entry                        = NULL;
+	libcdirectory_internal_directory_entry_t *internal_destination_directory_entry = NULL;
+	libcdirectory_internal_directory_entry_t *internal_source_directory_entry      = NULL;
+	libcerror_error_t *error                                                       = NULL;
+	int result                                                                     = 0;
+
+	/* Initialize test
+	 */
+	result = libcdirectory_directory_entry_initialize(
+	          &source_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "source_directory_entry",
+	 source_directory_entry );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_initialize(
+	          &destination_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "destination_directory_entry",
+	 destination_directory_entry );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	internal_destination_directory_entry = (libcdirectory_internal_directory_entry_t *) destination_directory_entry;
+	internal_source_directory_entry      = (libcdirectory_internal_directory_entry_t *) source_directory_entry;
+
+	result = cdirectory_test_directory_entry_set_wide_name(
+	          internal_source_directory_entry );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	/* Test that the wide name is duplicated
+	 */
+	result = libcdirectory_directory_entry_copy(
+	          destination_directory_entry,
+	          source_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "internal_destination_directory_entry->wide_name",
+	 internal_destination_directory_entry->wide_name );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+	 "internal_destination_directory_entry->name_size",
+	 internal_destination_directory_entry->name_size,
+	 (size_t) 5 );
+
+	result = wide_string_compare(
+	          internal_destination_directory_entry->wide_name,
+	          L"name",
+	          5 );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "internal_destination_directory_entry->wide_name != internal_source_directory_entry->wide_name",
+	 (int) ( internal_destination_directory_entry->wide_name != internal_source_directory_entry->wide_name ),
+	 1 );
+
+	/* Test that an existing destination wide name is replaced
+	 */
+	internal_source_directory_entry->wide_name[ 0 ] = (wchar_t) 'N';
+
+	result = libcdirectory_directory_entry_copy(
+	          destination_directory_entry,
+	          source_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "internal_destination_directory_entry->wide_name",
+	 internal_destination_directory_entry->wide_name );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+	 "internal_destination_directory_entry->name_size",
+	 internal_destination_directory_entry->name_size,
+	 (size_t) 5 );
+
+	result = wide_string_compare(
+	          internal_destination_directory_entry->wide_name,
+	          L"Name",
+	          5 );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 0 );
+
+#if defined( HAVE_CDIRECTORY_TEST_MEMORY )
+
+	/* Test libcdirectory_directory_entry_copy with malloc of the wide name failing
+	 */
+	cdirectory_test_malloc_attempts_before_fail = 0;
+
+	result = libcdirectory_directory_entry_copy(
+	          destination_directory_entry,
+	          source_directory_entry,
+	          &error );
+
+	if( cdirectory_test_malloc_attempts_before_fail != -1 )
+	{
+		cdirectory_test_malloc_attempts_before_fail = -1;
+	}
+	else
+	{
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 -1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+		 "error",
+		 error );
+
+		libcerror_error_free(
+		 &error );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "internal_destination_directory_entry->wide_name",
+		 internal_destination_directory_entry->wide_name );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+		 "internal_destination_directory_entry->name_size",
+		 internal_destination_directory_entry->name_size,
+		 (size_t) 0 );
+	}
+#if defined( OPTIMIZATION_DISABLED ) && defined( HAVE_NO_BUILTIN_MEMCPY )
+
+	/* Test libcdirectory_directory_entry_copy with memcpy failing
+	 * when the destination has a wide name
+	 */
+	result = libcdirectory_directory_entry_copy(
+	          destination_directory_entry,
+	          source_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	cdirectory_test_memcpy_attempts_before_fail = 0;
+
+	result = libcdirectory_directory_entry_copy(
+	          destination_directory_entry,
+	          source_directory_entry,
+	          &error );
+
+	if( cdirectory_test_memcpy_attempts_before_fail != -1 )
+	{
+		cdirectory_test_memcpy_attempts_before_fail = -1;
+	}
+	else
+	{
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 -1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+		 "error",
+		 error );
+
+		libcerror_error_free(
+		 &error );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "internal_destination_directory_entry->wide_name",
+		 internal_destination_directory_entry->wide_name );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+		 "internal_destination_directory_entry->name_size",
+		 internal_destination_directory_entry->name_size,
+		 (size_t) 0 );
+	}
+#endif /* defined( OPTIMIZATION_DISABLED ) && defined( HAVE_NO_BUILTIN_MEMCPY ) */
+#endif /* defined( HAVE_CDIRECTORY_TEST_MEMORY ) */
+
+#if defined( HAVE_CDIRECTORY_TEST_WMEMCPY_HOOK )
+
+	/* Test libcdirectory_directory_entry_copy with wmemcpy of the wide name failing
+	 */
+	cdirectory_test_wmemcpy_attempts_before_fail = 0;
+
+	result = libcdirectory_directory_entry_copy(
+	          destination_directory_entry,
+	          source_directory_entry,
+	          &error );
+
+	if( cdirectory_test_wmemcpy_attempts_before_fail != -1 )
+	{
+		cdirectory_test_wmemcpy_attempts_before_fail = -1;
+	}
+	else
+	{
+		CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+		 "result",
+		 result,
+		 -1 );
+
+		CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+		 "error",
+		 error );
+
+		libcerror_error_free(
+		 &error );
+
+		CDIRECTORY_TEST_ASSERT_IS_NULL(
+		 "internal_destination_directory_entry->wide_name",
+		 internal_destination_directory_entry->wide_name );
+
+		CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+		 "internal_destination_directory_entry->name_size",
+		 internal_destination_directory_entry->name_size,
+		 (size_t) 0 );
+	}
+#endif /* defined( HAVE_CDIRECTORY_TEST_WMEMCPY_HOOK ) */
+
+	/* Test that the destination wide name is removed when the source has none
+	 */
+	result = libcdirectory_directory_entry_copy(
+	          destination_directory_entry,
+	          source_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	memory_free(
+	 internal_source_directory_entry->wide_name );
+
+	internal_source_directory_entry->wide_name = NULL;
+	internal_source_directory_entry->name_size = 0;
+
+	result = libcdirectory_directory_entry_copy(
+	          destination_directory_entry,
+	          source_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "internal_destination_directory_entry->wide_name",
+	 internal_destination_directory_entry->wide_name );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+	 "internal_destination_directory_entry->name_size",
+	 internal_destination_directory_entry->name_size,
+	 (size_t) 0 );
+
+	/* Clean up
+	 */
+	result = libcdirectory_directory_entry_free(
+	          &source_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "source_directory_entry",
+	 source_directory_entry );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_free(
+	          &destination_directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "destination_directory_entry",
+	 destination_directory_entry );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	return( 1 );
+
+on_error:
+	if( error != NULL )
+	{
+		libcerror_error_free(
+		 &error );
+	}
+	if( source_directory_entry != NULL )
+	{
+		libcdirectory_directory_entry_free(
+		 &source_directory_entry,
+		 NULL );
+	}
+	if( destination_directory_entry != NULL )
+	{
+		libcdirectory_directory_entry_free(
+		 &destination_directory_entry,
+		 NULL );
+	}
+	return( 0 );
+}
+
+/* Tests that a wide name is released by the libcdirectory_directory_read_entry
+ * and libcdirectory_directory_entry_free functions
+ * Returns 1 if successful or 0 if not
+ */
+int cdirectory_test_directory_entry_release_wide_name(
+     void )
+{
+	libcdirectory_directory_t *directory             = NULL;
+	libcdirectory_directory_entry_t *directory_entry = NULL;
+	libcerror_error_t *error                         = NULL;
+	int result                                       = 0;
+
+	/* Initialize test
+	 */
+	result = libcdirectory_directory_initialize(
+	          &directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "directory",
+	 directory );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_entry_initialize(
+	          &directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "directory_entry",
+	 directory_entry );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	result = libcdirectory_directory_open(
+	          directory,
+	          ".",
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Test that reading an entry removes the wide name of the previous entry
+	 */
+	result = cdirectory_test_directory_entry_set_wide_name(
+	          (libcdirectory_internal_directory_entry_t *) directory_entry );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	result = libcdirectory_directory_read_entry(
+	          directory,
+	          directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "wide_name",
+	 ( (libcdirectory_internal_directory_entry_t *) directory_entry )->wide_name );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+	 "name_size",
+	 ( (libcdirectory_internal_directory_entry_t *) directory_entry )->name_size,
+	 (size_t) 0 );
+
+	/* Test freeing an entry with a wide name
+	 * Note that a memory checker is needed to detect that the name is not freed
+	 */
+	result = cdirectory_test_directory_entry_set_wide_name(
+	          (libcdirectory_internal_directory_entry_t *) directory_entry );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	result = libcdirectory_directory_entry_free(
+	          &directory_entry,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "directory_entry",
+	 directory_entry );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	/* Clean up
+	 */
+	result = libcdirectory_directory_free(
+	          &directory,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "directory",
+	 directory );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	return( 1 );
+
+on_error:
+	if( error != NULL )
+	{
+		libcerror_error_free(
+		 &error );
+	}
+	if( directory_entry != NULL )
+	{
+		libcdirectory_directory_entry_free(
+		 &directory_entry,
+		 NULL );
+	}
+	if( directory != NULL )
+	{
+		libcdirectory_directory_free(
+		 &directory,
+		 NULL );
+	}
+	return( 0 );
+}
+
+#endif /* defined( __GNUC__ ) && !defined( LIBCDIRECTORY_DLL_IMPORT ) && !defined( WINAPI ) && defined( HAVE_DIRENT_H ) && !defined( HAVE_WIDE_SYSTEM_CHARACTER ) */
 
 /* Tests the libcdirectory_directory_entry_get_type function
  * Returns 1 if successful or 0 if not
@@ -1733,6 +2496,67 @@ int cdirectory_test_directory_entry_get_name_wide(
 	libcerror_error_free(
 	 &error );
 
+#if !defined( HAVE_WIDE_SYSTEM_CHARACTER )
+
+	/* Test libcdirectory_directory_entry_get_name_wide with invalid UTF-8 name
+	 * after a wide name was previously retrieved
+	 */
+	internal_directory_entry->entry.d_name[ 0 ] = 'a';
+
+	result = libcdirectory_directory_entry_get_name_wide(
+	          directory_entry,
+	          &entry_name,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "error",
+	 error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+	 "internal_directory_entry->name_size",
+	 internal_directory_entry->name_size,
+	 (size_t) 2 );
+
+	internal_directory_entry->entry.d_name[ 0 ] = (char) 0xff;
+	entry_name                                  = NULL;
+
+	result = libcdirectory_directory_entry_get_name_wide(
+	          directory_entry,
+	          &entry_name,
+	          &error );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_INT(
+	 "result",
+	 result,
+	 -1 );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "entry_name",
+	 entry_name );
+
+	CDIRECTORY_TEST_ASSERT_IS_NOT_NULL(
+	 "error",
+	 error );
+
+	libcerror_error_free(
+	 &error );
+
+	CDIRECTORY_TEST_ASSERT_IS_NULL(
+	 "internal_directory_entry->wide_name",
+	 internal_directory_entry->wide_name );
+
+	CDIRECTORY_TEST_ASSERT_EQUAL_SIZE(
+	 "internal_directory_entry->name_size",
+	 internal_directory_entry->name_size,
+	 (size_t) 0 );
+
+#endif /* !defined( HAVE_WIDE_SYSTEM_CHARACTER ) */
+
 #endif /* defined( __GNUC__ ) && !defined( LIBCDIRECTORY_DLL_IMPORT ) && !defined( WINAPI ) && defined( HAVE_DIRENT_H ) */
 
 	/* Clean up
@@ -1847,6 +2671,18 @@ int main(
 	 cdirectory_test_directory_entry_copy );
 
 #endif /* defined( __GNUC__ ) && !defined( LIBCDIRECTORY_DLL_IMPORT ) */
+
+#if defined( __GNUC__ ) && !defined( LIBCDIRECTORY_DLL_IMPORT ) && !defined( WINAPI ) && defined( HAVE_DIRENT_H ) && !defined( HAVE_WIDE_SYSTEM_CHARACTER )
+
+	CDIRECTORY_TEST_RUN(
+	 "libcdirectory_directory_entry_copy_wide_name",
+	 cdirectory_test_directory_entry_copy_wide_name );
+
+	CDIRECTORY_TEST_RUN(
+	 "libcdirectory_directory_entry_release_wide_name",
+	 cdirectory_test_directory_entry_release_wide_name );
+
+#endif /* defined( __GNUC__ ) && !defined( LIBCDIRECTORY_DLL_IMPORT ) && !defined( WINAPI ) && defined( HAVE_DIRENT_H ) && !defined( HAVE_WIDE_SYSTEM_CHARACTER ) */
 
 	CDIRECTORY_TEST_RUN(
 	 "libcdirectory_directory_entry_get_type",
